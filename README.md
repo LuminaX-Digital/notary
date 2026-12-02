@@ -34,7 +34,7 @@ Free and open source (MIT). Written in Rust with [GPUI](https://crates.io/crates
 | Menu bar item to open Notary and start or stop recording | Works |
 | MCP server for AI apps (read only, off by default): `Notary mcp` | Works |
 | Regenerate a summary with your own instruction | Works |
-| First-run setup with permissions | Works |
+| First-run setup with every permission, Mac menu bar and keyboard shortcuts | Works |
 | Windows and Linux | Not planned |
 
 ## Requirements

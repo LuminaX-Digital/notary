@@ -26,12 +26,65 @@ use models::{Download, Kind, Progress};
 use settings::{SUMMARY_LANGUAGES, Settings, Spoken};
 use futures::StreamExt;
 use gpui::{
-    AnyElement, App, Application, Bounds, ClipboardItem, FocusHandle, KeyDownEvent, Context, FontWeight, IntoElement, Render, ScrollHandle,
-    SharedString, TitlebarOptions, Window, WindowBounds, WindowOptions, div, point, prelude::*, px, relative,
-    rgb, size,
+    AnyElement, App, Application, AssetSource, Bounds, ClipboardItem, Entity, FocusHandle, KeyBinding, KeyDownEvent, Context, FontWeight,
+    IntoElement, Menu, MenuItem, Render, ScrollHandle, SharedString, SystemMenuType, TitlebarOptions, Window, WindowBounds,
+    WindowOptions, actions, div, point, prelude::*, px, relative, rgb, size, svg,
 };
 use store::Store;
 use theme::Theme;
+
+actions!(
+    notary,
+    [
+        Quit,
+        OpenSettings,
+        ToggleRecording,
+        ImportAudio,
+        ExportMeeting,
+        FindInTranscript,
+        ShowMeetings,
+        ShowAsk,
+        CloseWindow,
+        MinimizeWindow,
+        ZoomWindow,
+        HideApp,
+        HideOthers,
+        ShowAll,
+        OpenWebsite,
+        ReportIssue,
+    ]
+);
+
+/// The one view of the app, kept so the window can be opened again after it was closed.
+struct MainView(Entity<Notary>);
+
+impl gpui::Global for MainView {}
+
+/// The icons drawn in the app, compiled in.
+struct Assets;
+
+impl AssetSource for Assets {
+    fn load(&self, path: &str) -> anyhow::Result<Option<std::borrow::Cow<'static, [u8]>>> {
+        let bytes: &'static [u8] = match path {
+            "icons/meetings.svg" => include_bytes!("../assets/icons/meetings.svg"),
+            "icons/ask.svg" => include_bytes!("../assets/icons/ask.svg"),
+            "icons/settings.svg" => include_bytes!("../assets/icons/settings.svg"),
+            "icons/welcome.svg" => include_bytes!("../assets/icons/welcome.svg"),
+            "icons/download.svg" => include_bytes!("../assets/icons/download.svg"),
+            "icons/screen.svg" => include_bytes!("../assets/icons/screen.svg"),
+            "icons/mic.svg" => include_bytes!("../assets/icons/mic.svg"),
+            "icons/access.svg" => include_bytes!("../assets/icons/access.svg"),
+            "icons/calendar.svg" => include_bytes!("../assets/icons/calendar.svg"),
+            "icons/check.svg" => include_bytes!("../assets/icons/check.svg"),
+            _ => return Ok(None),
+        };
+        Ok(Some(std::borrow::Cow::Borrowed(bytes)))
+    }
+
+    fn list(&self, _path: &str) -> anyhow::Result<Vec<SharedString>> {
+        Ok(Vec::new())
+    }
+}
 
 const SANS: &str = ".SystemUIFont";
 const SERIF: &str = "Iowan Old Style";
@@ -159,6 +212,15 @@ struct Notary {
     paused_at: Option<std::time::Instant>,
     importing: bool,
     menu_bar: Option<watch::MenuBar>,
+    pending_focus: Option<Focus>,
+    quit_after_stop: bool,
+    step: usize,
+}
+
+#[derive(Clone, Copy)]
+enum Focus {
+    Ask,
+    Find,
 }
 
 fn clock(secs: f32) -> String {
@@ -258,6 +320,9 @@ impl Notary {
             paused_at: None,
             importing: false,
             menu_bar: None,
+            pending_focus: None,
+            quit_after_stop: false,
+            step: 0,
         }
     }
 
@@ -309,7 +374,13 @@ impl Notary {
             let _ = this.update(cx, |this, _| this.menu_bar = Some(bar));
             while let Some(command) = commands.next().await {
                 let alive = this.update(cx, |this, cx| match command.as_str() {
-                    "open" => cx.activate(true),
+                    "open" => {
+                        if cx.windows().is_empty() {
+                            let entity = cx.entity();
+                            open_main_window(cx, &entity);
+                        }
+                        cx.activate(true)
+                    }
                     "toggle" => {
                         if this.recording.is_some() {
                             this.toggle_recording(cx);
@@ -318,7 +389,7 @@ impl Notary {
                             cx.activate(true);
                         }
                     }
-                    "quit" => cx.quit(),
+                    "quit" => this.request_quit(cx),
                     _ => {}
                 });
                 if alive.is_err() {
@@ -606,6 +677,9 @@ impl Notary {
                 self.ask_stop = false;
                 self.paused_at = None;
                 self.importing = false;
+                if self.quit_after_stop {
+                    cx.quit();
+                }
                 if let Some(m) = self.meetings.iter_mut().find(|m| m.id == id) {
                     m.live = false;
                 }
@@ -923,63 +997,48 @@ impl Notary {
     }
 
     fn rail(&self, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
-        let glyph = |s: &'static str, active: bool| {
+        // One drawn icon over a short label, the same size for every item.
+        let item = |id: &'static str, icon: &'static str, label: &'static str, active: bool| {
+            let color = rgb(if active { t.accent } else { t.faint });
             div()
-                .size(px(36.))
+                .id(id)
+                .w(px(56.))
+                .py(px(7.))
                 .flex()
+                .flex_col()
                 .items_center()
-                .justify_center()
+                .gap(px(4.))
                 .rounded(px(10.))
-                .text_size(px(15.))
+                .cursor_pointer()
                 .when(active, |d| d.bg(rgb(t.raised)).text_color(rgb(t.accent)))
-                .when(!active, |d| d.text_color(rgb(t.faint)))
-                .child(s)
+                .when(!active, |d| d.text_color(rgb(t.faint)).hover(|h| h.text_color(rgb(t.soft))))
+                .child(svg().path(icon).size(px(22.)).flex_none().text_color(color))
+                .child(div().text_size(px(10.5)).font_weight(FontWeight::MEDIUM).child(label))
         };
         div()
-            .w(px(56.))
+            .w(px(72.))
             .flex_none()
             .h_full()
             .flex()
             .flex_col()
             .items_center()
-            .gap_1()
+            .gap(px(4.))
             .pt(px(14.))
             .pb(px(12.))
             .bg(rgb(t.rail))
             .border_r_1()
             .border_color(rgb(t.line))
+            .child(item("nav-meetings", "icons/meetings.svg", "Meetings", !self.setup_open && !self.ask_open).on_click(
+                cx.listener(|this, _, _, cx| this.show_meetings(cx)),
+            ))
             .child(
-                glyph("\u{25a4}", !self.setup_open && !self.ask_open)
-                    .id("nav-meetings")
-                    .cursor_pointer()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.setup_open = false;
-                        this.ask_open = false;
-                        cx.notify();
-                    })),
+                item("nav-ask", "icons/ask.svg", "Ask", self.ask_open && !self.setup_open)
+                    .on_click(cx.listener(|this, _, _, cx| this.show_ask(cx))),
             )
-            .child(
-                glyph("\u{2315}", self.ask_open && !self.setup_open)
-                    .id("nav-ask")
-                    .cursor_pointer()
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.setup_open = false;
-                        this.ask_open = true;
-                        window.focus(&this.focus_ask);
-                        cx.notify();
-                    })),
-            )
-            .child(glyph("\u{25a2}", false))
             .child(div().flex_1())
             .child(
-                glyph("\u{2699}", self.setup_open)
-                    .id("nav-setup")
-                    .cursor_pointer()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.setup_open = true;
-                        this.refresh_permissions(cx);
-                        cx.notify();
-                    })),
+                item("nav-setup", "icons/settings.svg", "Settings", self.setup_open)
+                    .on_click(cx.listener(|this, _, _, cx| this.open_settings(cx))),
             )
     }
 
@@ -1047,14 +1106,27 @@ impl Notary {
         cx.notify();
     }
 
+    /// Reads the permissions once a second while the first-run setup is open, so a switch turned on in
+    /// System Settings shows up at once.
     fn load_permissions(cx: &mut Context<Self>) {
-        let rx = native::in_background(native::status);
         cx.spawn(async move |this, cx| {
-            if let Ok(Ok(status)) = rx.await {
-                let _ = this.update(cx, |this, cx| {
-                    this.perms = Some(status);
-                    cx.notify();
-                });
+            loop {
+                let rx = native::in_background(native::status);
+                if let Ok(Ok(status)) = rx.await {
+                    let more = this.update(cx, |this, cx| {
+                        if this.perms.as_ref() != Some(&status) {
+                            this.perms = Some(status);
+                            cx.notify();
+                        }
+                        !this.settings.onboarded
+                    });
+                    if !more.unwrap_or(false) {
+                        break;
+                    }
+                } else {
+                    break;
+                }
+                cx.background_executor().timer(std::time::Duration::from_millis(1200)).await;
             }
         })
         .detach();
@@ -1396,6 +1468,77 @@ impl Notary {
         })
         .detach();
         cx.notify();
+    }
+
+    fn onboarded(&self) -> bool {
+        self.settings.onboarded
+    }
+
+    fn show_meetings(&mut self, cx: &mut Context<Self>) {
+        if !self.onboarded() {
+            return;
+        }
+        self.setup_open = false;
+        self.ask_open = false;
+        cx.notify();
+    }
+
+    fn show_ask(&mut self, cx: &mut Context<Self>) {
+        if !self.onboarded() {
+            return;
+        }
+        self.setup_open = false;
+        self.ask_open = true;
+        self.pending_focus = Some(Focus::Ask);
+        cx.notify();
+    }
+
+    fn open_settings(&mut self, cx: &mut Context<Self>) {
+        if !self.onboarded() {
+            return;
+        }
+        self.setup_open = true;
+        self.refresh_permissions(cx);
+        cx.notify();
+    }
+
+    fn find_in_transcript(&mut self, cx: &mut Context<Self>) {
+        if !self.onboarded() || self.setup_open || self.ask_open || self.meetings.get(self.selected).is_none() {
+            return;
+        }
+        self.find_open = true;
+        self.pending_focus = Some(Focus::Find);
+        cx.notify();
+    }
+
+    fn export_selected(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.meetings.get(self.selected).map(|m| m.id) {
+            if !self.setup_open && !self.ask_open {
+                self.save_markdown(id, cx);
+            }
+        }
+    }
+
+    /// Quits the app. A running recording is stopped and saved first.
+    fn request_quit(&mut self, cx: &mut Context<Self>) {
+        match &self.recording {
+            Some(rec) => {
+                if !self.stopping {
+                    rec.stop();
+                    self.stopping = true;
+                }
+                self.quit_after_stop = true;
+                self.status = "Saving the recording before quitting".into();
+                cx.notify();
+                // Do not hang forever if saving takes too long.
+                cx.spawn(async move |_, cx| {
+                    cx.background_executor().timer(std::time::Duration::from_secs(20)).await;
+                    let _ = cx.update(|cx| cx.quit());
+                })
+                .detach();
+            }
+            None => cx.quit(),
+        }
     }
 
     fn toggle_pause(&mut self, cx: &mut Context<Self>) {
@@ -2314,8 +2457,6 @@ impl Notary {
     }
 
     fn setup_body(&self, t: &Theme, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let ready = models::find(Kind::Speech).is_some();
-        let busy = self.downloads.iter().any(|d| matches!(d, Dl::Active { .. }));
         let mut column = div()
             .w_full()
             .max_w(px(600.))
@@ -2327,7 +2468,7 @@ impl Notary {
                     .font_family(SERIF)
                     .text_size(px(26.))
                     .text_color(rgb(t.ink))
-                    .child(if ready { "Settings" } else { "Set up Notary" }),
+                    .child("Settings"),
             )
             .child(self.settings_cards(t, window, cx))
             .child(div().font_family(SERIF).text_size(px(18.)).text_color(rgb(t.ink)).child("Models"))
@@ -2411,41 +2552,6 @@ impl Notary {
                     d.child(div().text_size(px(12.5)).text_color(rgb(update_color)).child(update_text))
                 }),
         );
-        column = column.child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(12.))
-                .child(
-                    div()
-                        .id("setup-done")
-                        .px(px(16.))
-                        .py(px(8.))
-                        .rounded(px(9.))
-                        .when(ready && !busy, |d| {
-                            d.cursor_pointer()
-                                .bg(rgb(t.accent))
-                                .text_color(rgb(t.raised))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.setup_open = false;
-                                    if !this.settings.onboarded {
-                                        this.settings.onboarded = true;
-                                        this.persist_settings();
-                                    }
-                                    cx.notify();
-                                }))
-                        })
-                        .when(!(ready && !busy), |d| d.bg(rgb(t.rail)).text_color(rgb(t.faint)))
-                        .text_size(px(13.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child("Start using Notary"),
-                )
-                .child(div().text_size(px(12.5)).text_color(rgb(t.faint)).child(if ready {
-                    "The speech model is installed."
-                } else {
-                    "Download the speech model to begin."
-                })),
-        );
         div()
             .id("setup")
             .flex_1()
@@ -2457,6 +2563,215 @@ impl Notary {
             .px(px(40.))
             .py(px(48.))
             .child(column)
+            .into_any_element()
+    }
+
+    /// The first-run setup: one calm screen per step, ending with every permission Notary uses.
+    fn onboarding(&self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        const LAST: usize = 6;
+        let step = self.step.min(LAST);
+        let speech_ready = models::find(Kind::Speech).is_some();
+        let perms = self.perms.as_ref();
+        // (icon, title, text, granted, request kind, settings pane)
+        let permission: Option<(&str, &str, &str, bool, &'static str, &str)> = match step {
+            2 => Some(("icons/screen.svg", "Hear your Mac's audio", "Notary listens to the sound your Mac plays, such as the other people in a call. It never records the picture of your screen.", perms.is_some_and(|p| p.screen), "screen", "Privacy_ScreenCapture")),
+            3 => Some(("icons/mic.svg", "Hear your own voice", "Your microphone adds what you say, next to what you hear, so the transcript has both sides of the conversation.", perms.is_some_and(|p| p.microphone == "authorized"), "microphone", "Privacy_Microphone")),
+            4 => Some(("icons/access.svg", "Know who is speaking", "In Zoom, Teams and Google Meet, Notary reads the name of the person talking from the call window, and nothing else.", perms.is_some_and(|p| p.accessibility), "accessibility", "Privacy_Accessibility")),
+            5 => Some(("icons/calendar.svg", "See your meetings", "Notary shows what is coming up and names a recording after the meeting it belongs to. Your calendar stays on this Mac. This one is optional.", perms.is_some_and(|p| p.calendar == "fullAccess"), "calendar", "Privacy_Calendars")),
+            _ => None,
+        };
+
+        let button = |id: &'static str, label: String, primary: bool, enabled: bool| {
+            div()
+                .id(id)
+                .px(px(22.))
+                .py(px(10.))
+                .rounded_full()
+                .text_size(px(14.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .when(primary && enabled, |d| d.bg(rgb(t.accent)).text_color(rgb(t.raised)).cursor_pointer())
+                .when(primary && !enabled, |d| d.bg(rgb(t.rail)).text_color(rgb(t.faint)))
+                .when(!primary, |d| d.text_color(rgb(t.soft)).cursor_pointer().hover(|h| h.text_color(rgb(t.ink))))
+                .child(label)
+        };
+
+        let (icon, title, text): (&str, String, String) = match step {
+            0 => ("icons/welcome.svg", "Meetings, written down.".into(), "Notary listens to your calls and turns them into a transcript, a summary and next steps. It is free, and everything stays on your Mac.".into()),
+            1 => ("icons/download.svg", "Get the speech model".into(), "Notary works offline. It needs a speech model to turn sound into words. It is downloaded once from huggingface.co and checked before use.".into()),
+            6 => ("icons/check.svg", "You are all set.".into(), "Press Record, or choose it from the menu bar at the top of your screen, and Notary starts writing.".into()),
+            _ => {
+                let p = permission.as_ref().unwrap();
+                (p.0, p.1.into(), p.2.into())
+            }
+        };
+
+        let mut body = div().flex_none().flex().flex_col().items_center().gap(px(14.)).max_w(px(520.)).w_full();
+        body = body
+            .child(
+                div()
+                    .size(px(84.))
+                    .flex_none()
+                    .rounded(px(24.))
+                    .bg(rgb(t.accent_soft))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(svg().path(icon).size(px(38.)).flex_none().text_color(rgb(t.accent))),
+            )
+            .child(div().flex_none().pt(px(10.)).font_family(SERIF).text_size(px(34.)).text_color(rgb(t.ink)).child(title))
+            .child(div().flex_none().w_full().px(px(20.)).text_size(px(15.)).line_height(px(23.)).text_color(rgb(t.soft)).text_center().child(text));
+
+        match step {
+            0 => {
+                for line in ["Private: no account, nothing leaves your Mac", "English and German, live", "Summaries, search and questions across all your meetings"] {
+                    body = body.child(
+                        div()
+                            .flex_none()
+                            .h(px(24.))
+                            .flex()
+                            .items_center()
+                            .gap(px(10.))
+                            .text_size(px(14.))
+                            .text_color(rgb(t.ink))
+                            .child(svg().path("icons/check.svg").size(px(16.)).flex_none().text_color(rgb(t.accent)))
+                            .child(line),
+                    );
+                }
+            }
+            1 => {
+                body = body
+                    .child(div().flex_none().w_full().pt(px(6.)).child(self.model_row(Kind::Speech, t, cx)))
+                    .child(div().flex_none().w_full().pt(px(4.)).px(px(30.)).text_size(px(12.5)).line_height(px(19.)).text_center().text_color(rgb(t.faint)).child("The models for summaries and for search by meaning are optional. Add them later in Settings."));
+            }
+            2..=5 => {
+                let (_, _, _, granted, kind, pane) = permission.unwrap();
+                let status: AnyElement = if granted {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .text_size(px(14.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(t.accent))
+                        .child(svg().path("icons/check.svg").size(px(18.)).flex_none().text_color(rgb(t.accent)))
+                        .child("Allowed")
+                        .into_any_element()
+                } else {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(px(10.))
+                        .child(button("perm-allow", if self.perms_busy { "Waiting for macOS\u{2026}".into() } else { "Allow".to_string() }, true, !self.perms_busy)
+                            .on_click(cx.listener(move |this, _, _, cx| this.ask_permission(kind, cx))))
+                        .child(
+                            div()
+                                .id("perm-settings")
+                                .text_size(px(12.5))
+                                .text_color(rgb(t.faint))
+                                .cursor_pointer()
+                                .hover(|h| h.text_color(rgb(t.accent)))
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    cx.open_url(&format!("x-apple.systempreferences:com.apple.preference.security?{pane}"))
+                                }))
+                                .child("Open System Settings"),
+                        )
+                        .into_any_element()
+                };
+                let hint = match kind {
+                    "screen" => "macOS may ask you to reopen Notary after you allow this.",
+                    "accessibility" => "System Settings opens. Switch Notary on in the list.",
+                    _ => "",
+                };
+                body = body.child(div().pt(px(8.)).child(status));
+                if !hint.is_empty() && !granted {
+                    body = body.child(div().flex_none().w_full().text_size(px(12.5)).text_center().text_color(rgb(t.faint)).child(hint));
+                }
+            }
+            _ => {
+                for (key, what) in [("\u{2318}R", "Start or stop recording"), ("\u{2318},", "Settings"), ("\u{2318}F", "Find in a transcript")] {
+                    body = body.child(
+                        div()
+                            .flex_none()
+                            .h(px(30.))
+                            .flex()
+                            .items_center()
+                            .gap(px(12.))
+                            .text_size(px(14.))
+                            .child(div().w(px(44.)).py(px(3.)).rounded(px(7.)).bg(rgb(t.rail)).text_center().font_family(MONO).text_color(rgb(t.ink)).child(key))
+                            .child(div().w(px(190.)).text_color(rgb(t.soft)).child(what)),
+                    );
+                }
+            }
+        }
+
+        // Buttons: back on the left, the main action on the right, skip for permissions.
+        let granted = permission.map(|p| p.3).unwrap_or(false);
+        let primary_label = match step {
+            0 => "Get started",
+            6 => "Start using Notary",
+            _ => "Continue",
+        };
+        let can_continue = match step {
+            1 => speech_ready,
+            _ => true,
+        };
+        let skippable = matches!(step, 2..=5) && !granted;
+        let mut actions = div().flex_none().flex().items_center().gap(px(14.)).pt(px(26.)).pb(px(8.));
+        if step > 0 {
+            actions = actions.child(button("ob-back", "Back".into(), false, true).on_click(cx.listener(|this, _, _, cx| {
+                this.step = this.step.saturating_sub(1);
+                cx.notify();
+            })));
+        }
+        if skippable {
+            actions = actions.child(button("ob-skip", "Skip for now".into(), false, true).on_click(cx.listener(|this, _, _, cx| {
+                this.step += 1;
+                cx.notify();
+            })));
+        }
+        if !skippable {
+            actions = actions.child(button("ob-next", primary_label.into(), true, can_continue).on_click(cx.listener(move |this, _, _, cx| {
+            if !can_continue {
+                return;
+            }
+            if step == LAST {
+                this.settings.onboarded = true;
+                this.persist_settings();
+                this.setup_open = false;
+            } else {
+                this.step += 1;
+            }
+            cx.notify();
+        })));
+        }
+
+        let mut dots = div().flex_none().flex().items_center().gap(px(7.));
+        for i in 0..=LAST {
+            dots = dots.child(
+                div()
+                    .h(px(6.))
+                    .w(px(if i == step { 22. } else { 6. }))
+                    .rounded_full()
+                    .bg(rgb(if i == step { t.accent } else if i < step { t.soft } else { t.line })),
+            );
+        }
+
+        div()
+            .id("onboarding")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .items_center()
+            .px(px(40.))
+            .py(px(36.))
+            .child(dots)
+            .child(div().flex_1().min_h(px(16.)))
+            .child(body)
+            .child(actions)
+            .child(div().flex_1().min_h(px(16.)))
             .into_any_element()
     }
 
@@ -3157,6 +3472,11 @@ impl Notary {
 impl Render for Notary {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = Theme::for_appearance(window.appearance());
+        match self.pending_focus.take() {
+            Some(Focus::Ask) => window.focus(&self.focus_ask),
+            Some(Focus::Find) => window.focus(&self.focus_find),
+            None => {}
+        }
         div()
             .size_full()
             .flex()
@@ -3165,16 +3485,149 @@ impl Render for Notary {
             .text_color(rgb(t.ink))
             .font_family(SANS)
             .child(self.titlebar(&t, self.recording.is_some()))
-            .child(
+            .child(if !self.settings.onboarded {
+                self.onboarding(&t, cx)
+            } else {
                 div()
                     .flex_1()
                     .min_h_0()
                     .flex()
                     .child(self.rail(&t, cx))
                     .child(self.list(&t, window, cx))
-                    .child(self.view(&t, window, cx)),
-            )
+                    .child(self.view(&t, window, cx))
+                    .into_any_element()
+            })
     }
+}
+
+/// Opens the window of the app. The window shows the one `Notary` entity, so closing it and opening it
+/// again keeps a running recording and everything else.
+fn open_main_window(cx: &mut App, notary: &Entity<Notary>) {
+    let bounds = Bounds::centered(None, size(px(1180.), px(760.)), cx);
+    let view = notary.clone();
+    let _ = cx.open_window(
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(TitlebarOptions {
+                title: Some("Notary".into()),
+                appears_transparent: true,
+                traffic_light_position: Some(point(px(16.), px(15.))),
+            }),
+            window_min_size: Some(size(px(860.), px(520.))),
+            ..Default::default()
+        },
+        move |_, _| view,
+    );
+    cx.activate(true);
+}
+
+fn install_menus(cx: &mut App) {
+    cx.set_menus(vec![
+        Menu {
+            name: "Notary".into(),
+            items: vec![
+                MenuItem::action("About Notary", OpenWebsite),
+                MenuItem::separator(),
+                MenuItem::action("Settings\u{2026}", OpenSettings),
+                MenuItem::separator(),
+                MenuItem::os_submenu("Services", SystemMenuType::Services),
+                MenuItem::separator(),
+                MenuItem::action("Hide Notary", HideApp),
+                MenuItem::action("Hide Others", HideOthers),
+                MenuItem::action("Show All", ShowAll),
+                MenuItem::separator(),
+                MenuItem::action("Quit Notary", Quit),
+            ],
+        },
+        Menu {
+            name: "File".into(),
+            items: vec![
+                MenuItem::action("Start or Stop Recording", ToggleRecording),
+                MenuItem::action("Import Audio\u{2026}", ImportAudio),
+                MenuItem::separator(),
+                MenuItem::action("Export as Markdown\u{2026}", ExportMeeting),
+                MenuItem::separator(),
+                MenuItem::action("Close Window", CloseWindow),
+            ],
+        },
+        Menu { name: "Edit".into(), items: vec![MenuItem::action("Find in Transcript", FindInTranscript)] },
+        Menu {
+            name: "View".into(),
+            items: vec![MenuItem::action("Meetings", ShowMeetings), MenuItem::action("Ask Your Meetings", ShowAsk)],
+        },
+        Menu {
+            name: "Window".into(),
+            items: vec![MenuItem::action("Minimize", MinimizeWindow), MenuItem::action("Zoom", ZoomWindow)],
+        },
+        Menu {
+            name: "Help".into(),
+            items: vec![MenuItem::action("Notary Website", OpenWebsite), MenuItem::action("Report an Issue\u{2026}", ReportIssue)],
+        },
+    ]);
+    cx.bind_keys([
+        KeyBinding::new("cmd-q", Quit, None),
+        KeyBinding::new("cmd-,", OpenSettings, None),
+        KeyBinding::new("cmd-r", ToggleRecording, None),
+        KeyBinding::new("cmd-o", ImportAudio, None),
+        KeyBinding::new("cmd-e", ExportMeeting, None),
+        KeyBinding::new("cmd-f", FindInTranscript, None),
+        KeyBinding::new("cmd-1", ShowMeetings, None),
+        KeyBinding::new("cmd-2", ShowAsk, None),
+        KeyBinding::new("cmd-w", CloseWindow, None),
+        KeyBinding::new("cmd-m", MinimizeWindow, None),
+        KeyBinding::new("cmd-h", HideApp, None),
+        KeyBinding::new("alt-cmd-h", HideOthers, None),
+    ]);
+}
+
+fn install_actions(cx: &mut App, notary: &Entity<Notary>) {
+    macro_rules! on {
+        ($action:ty, |$this:ident, $cx:ident| $body:expr) => {{
+            let n = notary.clone();
+            cx.on_action(move |_: &$action, cx: &mut App| {
+                n.update(cx, |$this, $cx| $body);
+            });
+        }};
+    }
+    on!(Quit, |this, cx| this.request_quit(cx));
+    on!(OpenSettings, |this, cx| {
+        this.open_settings(cx);
+        cx.activate(true);
+    });
+    on!(ToggleRecording, |this, cx| {
+        if this.onboarded() {
+            this.toggle_recording(cx)
+        }
+    });
+    on!(ImportAudio, |this, cx| {
+        if this.onboarded() {
+            this.import_audio(cx)
+        }
+    });
+    on!(ExportMeeting, |this, cx| this.export_selected(cx));
+    on!(FindInTranscript, |this, cx| this.find_in_transcript(cx));
+    on!(ShowMeetings, |this, cx| this.show_meetings(cx));
+    on!(ShowAsk, |this, cx| this.show_ask(cx));
+    cx.on_action(|_: &CloseWindow, cx: &mut App| {
+        if let Some(w) = cx.active_window() {
+            let _ = w.update(cx, |_, window, _| window.remove_window());
+        }
+    });
+    cx.on_action(|_: &MinimizeWindow, cx: &mut App| {
+        if let Some(w) = cx.active_window() {
+            let _ = w.update(cx, |_, window, _| window.minimize_window());
+        }
+    });
+    cx.on_action(|_: &ZoomWindow, cx: &mut App| {
+        if let Some(w) = cx.active_window() {
+            let _ = w.update(cx, |_, window, _| window.zoom_window());
+        }
+    });
+    cx.on_action(|_: &HideApp, cx: &mut App| cx.hide());
+    cx.on_action(|_: &HideOthers, cx: &mut App| cx.hide_other_apps());
+    cx.on_action(|_: &ShowAll, cx: &mut App| cx.unhide_other_apps());
+    cx.on_action(|_: &OpenWebsite, cx: &mut App| cx.open_url("https://notary.luminaxdigital.com"));
+    cx.on_action(|_: &ReportIssue, cx: &mut App| cx.open_url("https://github.com/LuminaX-Digital/notary/issues/new"));
 }
 
 fn main() {
@@ -3182,22 +3635,18 @@ fn main() {
         mcp::serve();
         return;
     }
-    Application::new().run(|cx: &mut App| {
-        let bounds = Bounds::centered(None, size(px(1180.), px(760.)), cx);
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(TitlebarOptions {
-                    title: Some("Notary".into()),
-                    appears_transparent: true,
-                    traffic_light_position: Some(point(px(16.), px(15.))),
-                }),
-                window_min_size: Some(size(px(860.), px(520.))),
-                ..Default::default()
-            },
-            |_, cx| cx.new(|cx| Notary::new(cx)),
-        )
-        .unwrap();
-        cx.activate(true);
+    let app = Application::new().with_assets(Assets);
+    app.on_reopen(|cx: &mut App| {
+        if cx.windows().is_empty() {
+            let notary = cx.global::<MainView>().0.clone();
+            open_main_window(cx, &notary);
+        }
     });
+    app.run(|cx: &mut App| {
+            let notary = cx.new(|cx| Notary::new(cx));
+            cx.set_global(MainView(notary.clone()));
+            install_menus(cx);
+            install_actions(cx, &notary);
+            open_main_window(cx, &notary);
+        });
 }

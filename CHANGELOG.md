@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.0
+
+- A real Mac menu bar: Notary, File, Edit, View, Window and Help menus with keyboard shortcuts. Command-comma opens Settings, Command-Q quits (a running recording is saved first), Command-R starts or stops recording, Command-O imports audio, Command-F finds in a transcript, Command-1 and Command-2 switch views, Command-W and Command-M close and minimise the window.
+- Closing the window keeps Notary running with its menu bar item; clicking the Dock icon opens the window again.
+- A cleaner sidebar: drawn icons of one size with a label under each.
+- A new first-run setup: a welcome, the speech model, and then one screen each for Screen Recording, Microphone, Accessibility and Calendar, with a button to allow each and a link to System Settings. Every permission can be skipped.
+
 ## 1.0.0
 
 - Playback: play a meeting's audio from the start or from any line by clicking its time.
