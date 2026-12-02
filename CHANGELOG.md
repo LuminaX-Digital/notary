@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.2
+
+- Fixed Command-W and the Close Window menu item: they now close the window (Notary keeps running, and the Dock icon opens the window again). Command-M, Zoom and Command-H use the same fix, so they work from the keyboard as well as from the menu.
+
 ## 1.1.1
 
 - Fixed the first-run setup: text and buttons no longer overlap. The buttons now sit in a fixed bar at the bottom, and each step starts at the same height, so nothing jumps between steps.

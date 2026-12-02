@@ -3630,22 +3630,32 @@ fn install_actions(cx: &mut App, notary: &Entity<Notary>) {
     on!(FindInTranscript, |this, cx| this.find_in_transcript(cx));
     on!(ShowMeetings, |this, cx| this.show_meetings(cx));
     on!(ShowAsk, |this, cx| this.show_ask(cx));
+    fn target(cx: &App) -> Option<gpui::AnyWindowHandle> {
+        cx.active_window().or_else(|| cx.windows().first().copied())
+    }
+    // A shortcut arrives while the window is being updated, so the window is touched one beat later.
     cx.on_action(|_: &CloseWindow, cx: &mut App| {
-        if let Some(w) = cx.active_window() {
-            let _ = w.update(cx, |_, window, _| window.remove_window());
+        if let Some(w) = target(cx) {
+            cx.defer(move |cx| {
+                let _ = w.update(cx, |_, window, _| window.remove_window());
+            });
         }
     });
     cx.on_action(|_: &MinimizeWindow, cx: &mut App| {
-        if let Some(w) = cx.active_window() {
-            let _ = w.update(cx, |_, window, _| window.minimize_window());
+        if let Some(w) = target(cx) {
+            cx.defer(move |cx| {
+                let _ = w.update(cx, |_, window, _| window.minimize_window());
+            });
         }
     });
     cx.on_action(|_: &ZoomWindow, cx: &mut App| {
-        if let Some(w) = cx.active_window() {
-            let _ = w.update(cx, |_, window, _| window.zoom_window());
+        if let Some(w) = target(cx) {
+            cx.defer(move |cx| {
+                let _ = w.update(cx, |_, window, _| window.zoom_window());
+            });
         }
     });
-    cx.on_action(|_: &HideApp, cx: &mut App| cx.hide());
+    cx.on_action(|_: &HideApp, cx: &mut App| cx.defer(|cx| cx.hide()));
     cx.on_action(|_: &HideOthers, cx: &mut App| cx.hide_other_apps());
     cx.on_action(|_: &ShowAll, cx: &mut App| cx.unhide_other_apps());
     cx.on_action(|_: &OpenWebsite, cx: &mut App| cx.open_url("https://notary.luminaxdigital.com"));
