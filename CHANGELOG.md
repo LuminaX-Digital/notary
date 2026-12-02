@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.1
+
+- Fixed the first-run setup: text and buttons no longer overlap. The buttons now sit in a fixed bar at the bottom, and each step starts at the same height, so nothing jumps between steps.
+
 ## 1.1.0
 
 - A real Mac menu bar: Notary, File, Edit, View, Window and Help menus with keyboard shortcuts. Command-comma opens Settings, Command-Q quits (a running recording is saved first), Command-R starts or stops recording, Command-O imports audio, Command-F finds in a transcript, Command-1 and Command-2 switch views, Command-W and Command-M close and minimise the window.

@@ -2605,7 +2605,7 @@ impl Notary {
             }
         };
 
-        let mut body = div().flex_none().flex().flex_col().items_center().gap(px(14.)).max_w(px(520.)).w_full();
+        let mut body = div().flex_none().flex().flex_col().items_center().gap(px(14.)).w(px(480.)).max_w_full();
         body = body
             .child(
                 div()
@@ -2717,9 +2717,10 @@ impl Notary {
             _ => true,
         };
         let skippable = matches!(step, 2..=5) && !granted;
-        let mut actions = div().flex_none().flex().items_center().gap(px(14.)).pt(px(26.)).pb(px(8.));
+        let mut left = div().flex().items_center().gap(px(14.));
+        let mut actions = div().flex().items_center().gap(px(14.));
         if step > 0 {
-            actions = actions.child(button("ob-back", "Back".into(), false, true).on_click(cx.listener(|this, _, _, cx| {
+            left = left.child(button("ob-back", "Back".into(), false, true).on_click(cx.listener(|this, _, _, cx| {
                 this.step = this.step.saturating_sub(1);
                 cx.notify();
             })));
@@ -2757,21 +2758,42 @@ impl Notary {
             );
         }
 
+        // Content scrolls in the middle; the buttons sit in a bar that never moves, so nothing can overlap them.
         div()
             .id("onboarding")
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
             .flex()
             .flex_col()
-            .items_center()
-            .px(px(40.))
-            .py(px(36.))
-            .child(dots)
-            .child(div().flex_1().min_h(px(16.)))
-            .child(body)
-            .child(actions)
-            .child(div().flex_1().min_h(px(16.)))
+            .child(div().flex_none().flex().justify_center().pt(px(26.)).child(dots))
+            .child(
+                div()
+                    .id("onboarding-content")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .px(px(40.))
+                    .py(px(16.))
+                    .child(div().flex_none().h(px(56.)))
+                    .child(body)
+                    .child(div().flex_1().min_h(px(8.))),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px(px(32.))
+                    .py(px(16.))
+                    .border_t_1()
+                    .border_color(rgb(t.line))
+                    .child(left)
+                    .child(actions),
+            )
             .into_any_element()
     }
 
