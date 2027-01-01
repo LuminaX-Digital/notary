@@ -1,0 +1,15 @@
+# Automatisch verwaltet durch repo-autoupdate.
+# Nur Sicherheitsupdates, normale Versions-PRs sind aus (limit 0).
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directories:
+      - "/"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 0
+    groups:
+      sicherheit:
+        applies-to: security-updates
+        patterns: ["*"]
+        update-types: [minor, patch]
